@@ -13,5 +13,9 @@ not_found_handling = "404-page"
 APP_NAME = "MessagerPrive"
 TURSO_DATABASE_URL = "libsql://messager-prive-stitchbd.aws-eu-west-1.turso.io"
 
+[observability.logs]
+enabled = false
+invocation_logs = true
+
 # Pas de Durable Objects, pas de KV pour le temps réel
 # Tout est en mémoire (SSE) + Turso (persistance)
