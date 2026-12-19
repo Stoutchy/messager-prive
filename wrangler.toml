@@ -1,7 +1,18 @@
 name = "messager-prive"
 main = "src/index.js"
 compatibility_date = "2026-12-19"
+compatibility_flags = ["nodejs_compat"]
 
 [vars]
 APP_NAME = "MessagerPrive"
 TURSO_DATABASE_URL = "libsql://messager-prive-stitchbd.aws-eu-west-1.turso.io"
+
+# Durable Object namespace (créé via: wrangler durable-object namespace create CHAT_DO)
+[[durable_objects.bindings]]
+name = "CHAT_DO"
+class_name = "ChatDO"
+
+# Migration DO (créé via: wrangler durable-object migration new)
+[[migrations]]
+tag = "v1"
+new_classes = ["ChatDO"]
