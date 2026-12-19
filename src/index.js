@@ -475,32 +475,6 @@ async function getRecentMessages(env, convoId, limit) {
 }
 
 // ============================================================
-// SSE BROADCAST (in-memory)
-// ============================================================
-
-function broadcastSSE(convoId, data) {
-  const set = sseConnections.get(convoId);
-  if (!set) return;
-  const message = `data: ${JSON.stringify(data)}\n\n`;
-  for (const controller of set) {
-    try { controller.enqueue(new TextEncoder().encode(message)); } catch { /* ignore */ }
-  }
-}
-
-// Map<convoId, Set<ReadableStreamDefaultController>>
-const sseConnections = new Map();
-
-function addSSEConnection(convoId, controller) {
-  if (!sseConnections.has(convoId)) sseConnections.set(convoId, new Set());
-  sseConnections.get(convoId).add(controller);
-}
-
-function removeSSEConnection(convoId, controller) {
-  const set = sseConnections.get(convoId);
-  if (set) { set.delete(controller); if (set.size === 0) sseConnections.delete(convoId); }
-}
-
-// ============================================================
 // PUSH NOTIFICATIONS
 // ============================================================
 
