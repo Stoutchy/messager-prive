@@ -67,34 +67,21 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    // ---------- Static Assets ----------
+    // ---------- Static Assets (served by [assets] binding from ./src) ----------
     if (env.ASSETS) {
       const assetResp = await env.ASSETS.fetch(request);
       if (assetResp.status !== 404) return assetResp;
     }
-    if (path === "/" || path === "/index.html") {
-      const html = await readAsset(env, "src/index.html");
-      return new Response(html, {
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": "default-src 'self'; script-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
-          "X-Content-Type-Options": "nosniff",
-          "X-Frame-Options": "DENY",
-          "Referrer-Policy": "strict-origin-when-cross-origin",
-          "Permissions-Policy": "camera=(), microphone=(), geolocation=()"
-        },
-      });
-    }
-    if (path === "/src/client.js") {
-      const js = await readAsset(env, "src/client.js");
-      return new Response(js, { headers: { "Content-Type": "application/javascript; charset=utf-8" } });
-    }
-    if (path === "/sw.js") {
-      const sw = await readAsset(env, "src/sw.js");
-      return new Response(sw, { headers: { "Content-Type": "application/javascript; charset=utf-8", "Service-Worker-Allowed": "/" } });
-    }
+
+    // Manifest JSON (généré dynamiquement)
     if (path === "/manifest.json") {
       return new Response(JSON.stringify(MANIFEST_JSON), { headers: { "Content-Type": "application/manifest+json" } });
+    }
+
+    // Fallback HTML pour SPA
+    if (path === "/" || path === "/index.html") {
+      const html = await env.ASSETS ? await env.ASSETS.fetch(new Request("/index.html")) : null;
+      if (html && html.status !== 404) return html;
     }
 
     // ---------- SSE Endpoint (Temps réel) ----------
