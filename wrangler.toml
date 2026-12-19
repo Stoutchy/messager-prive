@@ -3,25 +3,20 @@ main = "src/index.js"
 compatibility_date = "2026-12-19"
 compatibility_flags = ["nodejs_compat"]
 
-# Assets statiques servis automatiquement (HTML, JS, CSS, SW, manifest, icons)
-# Place tes fichiers dans ./public/ ou ./src/ (ici src/)
+# Assets statiques servis automatiquement
 [assets]
 directory = "./src"
 binding = "ASSETS"
 not_found_handling = "404-page"
-# HTML rewriting pour SPA (optionnel)
-# html_handling = "auto-trailing-slash"
 
 [vars]
 APP_NAME = "MessagerPrive"
 TURSO_DATABASE_URL = "libsql://messager-prive-stitchbd.aws-eu-west-1.turso.io"
 
-# Durable Object namespace
+# Durable Object namespace (créé via: wrangler durable-object namespace create CHAT_DO)
 [[durable_objects.bindings]]
 name = "CHAT_DO"
 class_name = "ChatDO"
 
-# Migration DO
-[[migrations]]
-tag = "v1"
-new_classes = ["ChatDO"]
+# Migration DO (fichier .wrangler/migrations/v1_new_sqlite_classes.toml)
+# new_sqlite_classes requis pour plan gratuit Cloudflare
