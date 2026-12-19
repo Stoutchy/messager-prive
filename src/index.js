@@ -74,7 +74,12 @@ export default {
     }
     if (path === "/" || path === "/index.html") {
       const html = await readAsset(env, "src/index.html");
-      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+      return new Response(html, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        },
+      });
     }
     if (path === "/src/client.js") {
       const js = await readAsset(env, "src/client.js");
