@@ -77,7 +77,11 @@ export default {
       return new Response(html, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+          "Content-Security-Policy": "default-src 'self'; script-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY",
+          "Referrer-Policy": "strict-origin-when-cross-origin",
+          "Permissions-Policy": "camera=(), microphone=(), geolocation=()"
         },
       });
     }
@@ -150,13 +154,13 @@ async function handleSSE(request, env, path) {
       broadcastSSE(convoId, { type: "presence", userId: user.id, pseudo: user.pseudo, online: true });
     },
     cancel() {
-      if (controllerRef) removeSSEConnection(convoId, controllerRef);
-      // Notify others: user left (presence false)
-      // Note: on n'a plus user ici, mais on peut le stocker dans controllerRef
+      if (controllerRef) {
+        broadcastSSE(convoId, { type: "presence", userId: controllerRef._user?.id, pseudo: controllerRef._user?.pseudo, online: false });
+        removeSSEConnection(convoId, controllerRef);
+      }
     },
   });
 
-  // Store user info on controller for cleanup
   controllerRef._user = user;
   controllerRef._convoId = convoId;
 
@@ -164,17 +168,6 @@ async function handleSSE(request, env, path) {
   const heartbeat = setInterval(() => {
     try { controllerRef.enqueue(new TextEncoder().encode(": heartbeat\n\n")); } catch { clearInterval(heartbeat); }
   }, 30000);
-
-  // Cleanup on close
-  const originalCancel = stream.cancel.bind(stream);
-  stream.cancel = (reason) => {
-    clearInterval(heartbeat);
-    if (controllerRef) {
-      broadcastSSE(convoId, { type: "presence", userId: controllerRef._user.id, pseudo: controllerRef._user.pseudo, online: false });
-      removeSSEConnection(convoId, controllerRef);
-    }
-    return originalCancel(reason);
-  };
 
   return new Response(stream, {
     headers: {
@@ -199,42 +192,77 @@ async function handleApi(request, env, ctx) {
   try {
     const db = getDb(env);
     const getToken = () => (request.headers.get("Authorization") || "").replace("Bearer ", "");
-    const hash = async (pwd) => { const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pwd)); return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,"0")).join(""); };
     const now = () => new Date().toISOString();
+
+    // Rate limiting (mémoire, gratuit)
+    const rateLimits = new Map();
+    function checkRateLimit(key, max, windowMs) {
+      const nowMs = Date.now();
+      const bucket = rateLimits.get(key) || { count: 0, resetAt: nowMs + windowMs };
+      if (nowMs > bucket.resetAt) { bucket.count = 0; bucket.resetAt = nowMs + windowMs; }
+      bucket.count++;
+      rateLimits.set(key, bucket);
+      return bucket.count <= max;
+    }
+    const ip = request.headers.get("cf-connecting-ip") || "unknown";
+
+    // ---------- Auth helpers ----------
+    const hash = async (pwd, salt) => {
+      const material = new TextEncoder().encode(pwd + (salt || ""));
+      const key = await crypto.subtle.importKey("raw", material, "PBKDF2", false, ["deriveKey"]);
+      const derived = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: salt ? new TextEncoder().encode(salt) : crypto.getRandomValues(new Uint8Array(16)), iterations: 100000 }, key, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+      const raw = await crypto.subtle.exportKey("raw", derived);
+      return { hash: b64(new Uint8Array(raw)), salt: b64(salt ? salt : new Uint8Array(16)) };
+    };
+    const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 
     const authUserLocal = async (token) => {
       if (!token) return null;
-      const { rows } = await db.execute({ sql: "SELECT id, pseudo, email, identity_pubkey FROM users WHERE id = ?", args: [parseInt(token, 10)] });
+      // Token opaque : chercher par hash
+      const tokenHash = await sha256hex(token);
+      const { rows } = await db.execute({ sql: "SELECT u.id, u.pseudo, u.email, u.identity_pubkey FROM users u JOIN auth_tokens t ON t.user_id = u.id WHERE t.token_hash = ? AND t.expires_at > ?", args: [tokenHash, now()] });
       return rows[0] || null;
     };
 
-    // ============ AUTH ============
+    // ---------- Auth ----------
     if (path === "/api/register" && request.method === "POST") {
+      if (!checkRateLimit(`register:${ip}`, 3, 60000)) return json({ error: "Trop de tentatives. Réessayez plus tard." }, 429);
       const { pseudo, email, password } = await request.json();
-      if (!pseudo || !email || !password) return json({ error: "pseudo, email, password requis" }, 400);
+      if (!pseudo || !email || !password) return json({ error: "pseudo, email et password requis" }, 400);
+      if (password.length < 6) return json({ error: "Mot de passe trop court (min 6 caractères)" }, 400);
       const exist = await db.execute({ sql: "SELECT 1 FROM users WHERE email = ? OR pseudo = ?", args: [email, pseudo] });
-      if (exist.rows.length) return json({ error: "Déjà utilisé" }, 409);
-      const pwdHash = await hash(password);
-      const { lastInsertRowid } = await db.execute({ sql: "INSERT INTO users (pseudo, email, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", args: [pseudo, email, pwdHash, now(), now()] });
+      if (exist.rows.length) return json({ error: "Pseudo ou email déjà utilisé" }, 409);
+      const { hash: pwdHash, salt } = await hash(password);
+      const { lastInsertRowid } = await db.execute({ sql: "INSERT INTO users (pseudo, email, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", args: [pseudo, email, salt + ":" + pwdHash, now(), now()] });
       return json({ success: true, userId: lastInsertRowid }, 201);
     }
 
     if (path === "/api/login" && request.method === "POST") {
+      if (!checkRateLimit(`login:${ip}`, 5, 60000)) return json({ error: "Trop de tentatives. Réessayez plus tard." }, 429);
       const { id, password } = await request.json();
-      if (!id || !password) return json({ error: "id et password requis" }, 400);
-      const pwdHash = await hash(password);
-      const { rows } = await db.execute({ sql: "SELECT id, pseudo, email FROM users WHERE (email = ? OR pseudo = ?) AND password_hash = ?", args: [id, id, pwdHash] });
+      if (!id || !password) return json({ error: "Identifiants requis" }, 400);
+      const { rows } = await db.execute({ sql: "SELECT id, pseudo, email, password_hash FROM users WHERE email = ? OR pseudo = ?", args: [id, id] });
       if (!rows.length) return json({ error: "Identifiants incorrects" }, 401);
       const u = rows[0];
-      return json({ success: true, token: String(u.id), user: { id: u.id, pseudo: u.pseudo, email: u.email } });
+      const [storedSalt, storedHash] = u.password_hash.split(":");
+      const { hash: computedHash } = await hash(password, ub64(storedSalt));
+      if (computedHash !== storedHash) return json({ error: "Identifiants incorrects" }, 401);
+
+      // Token opaque avec expiration
+      const token = crypto.randomUUID() + crypto.randomUUID();
+      const tokenHash = await sha256hex(token);
+      const exp = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      await db.execute({ sql: "INSERT INTO auth_tokens (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)", args: [tokenHash, u.id, exp, now()] });
+      secLog("login_success", { userId: u.id }, request);
+      return json({ success: true, token, user: { id: u.id, pseudo: u.pseudo, email: u.email } });
     }
 
     const token = getToken();
     const me = await authUserLocal(token);
-    if (!me) return json({ error: "Non authentifié" }, 401 );
+    if (!me) return json({ error: "Non authentifié" }, 401);
     const uid = me.id;
 
-    // ============ USER PROFILE ============
+    // ---------- USER PROFILE ----------
     if (path === "/api/user/me" && request.method === "GET") {
       return json({ user: { id: me.id, pseudo: me.pseudo, email: me.email, identity_pubkey: me.identity_pubkey } });
     }
@@ -243,35 +271,42 @@ async function handleApi(request, env, ctx) {
       const updates = []; const args = [];
       if (pseudo) { updates.push("pseudo = ?"); args.push(pseudo); }
       if (email) { updates.push("email = ?"); args.push(email); }
-      if (password) { updates.push("password_hash = ?"); args.push(await hash(password)); }
+      if (password) {
+        const { hash: pwdHash, salt } = await hash(password);
+        updates.push("password_hash = ?"); args.push(salt + ":" + pwdHash);
+      }
       if (public_key) { updates.push("identity_pubkey = ?"); args.push(public_key); }
       if (!updates.length) return json({ error: "Rien à modifier" }, 400);
       updates.push("updated_at = ?"); args.push(now());
       args.push(uid);
       await db.execute({ sql: "UPDATE users SET " + updates.join(", ") + " WHERE id = ?", args });
+      secLog("profile_update", { userId: uid }, request);
       const { rows } = await db.execute({ sql: "SELECT id, pseudo, email, identity_pubkey FROM users WHERE id = ?", args: [uid] });
       return json({ user: rows[0] });
     }
     if (path === "/api/user/me" && request.method === "DELETE") {
       await db.execute({ sql: "DELETE FROM users WHERE id = ?", args: [uid] });
+      secLog("account_delete", { userId: uid }, request);
       return json({ success: true });
     }
 
-    // ============ KEYS (E2E) ============
+    // ---------- KEYS (E2E) ----------
     if (path === "/api/keys/identity" && request.method === "POST") {
+      if (!checkRateLimit(`key:${ip}`, 10, 60000)) return json({ error: "Trop de requêtes" }, 429);
       const { public_key } = await request.json();
       if (!public_key) return json({ error: "public_key requis" }, 400);
       await db.execute({ sql: "UPDATE users SET identity_pubkey = ? WHERE id = ?", args: [public_key, uid] });
       return json({ success: true });
     }
     if (path.match(/^\/api\/keys\/identity\/(\d+)$/) && request.method === "GET") {
+      if (!checkRateLimit(`key:${ip}`, 10, 60000)) return json({ error: "Trop de requêtes" }, 429);
       const targetId = parseInt(path.match(/(\d+)$/)[1], 10);
       const { rows } = await db.execute({ sql: "SELECT identity_pubkey FROM users WHERE id = ?", args: [targetId] });
-      if (!rows.length || !rows[0].identity_pubkey) return json({ error: "Clé non trouvée" }, 404);
+      if (!rows.length || !rows[0].identity_pubkey) return json({ error: "Ressource non trouvée" }, 404);
       return json({ public_key: rows[0].identity_pubkey });
     }
 
-    // ============ CONVERSATIONS ============
+    // ---------- CONVERSATIONS ----------
     if (path === "/api/conversations" && request.method === "GET") {
       const { rows } = await db.execute({ sql: `SELECT c.id, c.name, c.avatar_url, c.is_group, c.updated_at, (SELECT content_encrypted FROM messages WHERE conversation_id = c.id ORDER BY created_at DESC LIMIT 1) as last_msg_enc, (SELECT pseudo FROM users u JOIN messages m ON u.id = m.sender_id WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) as last_sender FROM conversations c JOIN conversation_participants cp ON cp.conversation_id = c.id WHERE cp.user_id = ? AND cp.left_at IS NULL ORDER BY c.updated_at DESC`, args: [uid] });
       return json({ conversations: rows.map(r => ({ id: r.id, name: r.name, avatar_url: r.avatar_url, is_group: r.is_group, updated_at: r.updated_at, last_message: r.last_msg_enc ? "[chiffré]" : "", last_sender: r.last_sender })) });
@@ -280,12 +315,14 @@ async function handleApi(request, env, ctx) {
     if (path === "/api/conversations" && request.method === "POST") {
       const { name, participantIds = [] } = await request.json();
       const isGroup = participantIds.length > 1 ? 1 : 0;
-      const { lastInsertRowid: cid } = await db.execute({ sql: "INSERT INTO conversations (name, avatar_url, is_group, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", args: [name || null, null, isGroup, uid, now(), now()] });
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const { lastInsertRowid: cid } = await db.execute({ sql: "INSERT INTO conversations (name, avatar_url, salt, is_group, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", args: [name || null, null, salt, isGroup, uid, now(), now()] });
       await db.execute({ sql: "INSERT INTO conversation_admins (conversation_id, user_id, promoted_by, promoted_at) VALUES (?, ?, ?, ?)", args: [cid, uid, uid, now()] });
       const all = [...new Set([uid, ...participantIds])];
       for (const pid of all) {
         await db.execute({ sql: "INSERT OR IGNORE INTO conversation_participants (conversation_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)", args: [cid, pid, pid === uid ? "admin" : "member", now()] });
       }
+      secLog("convo_create", { convoId: cid, isGroup }, request);
       return json({ success: true, conversationId: cid }, 201);
     }
 
@@ -295,18 +332,18 @@ async function handleApi(request, env, ctx) {
       const rest = convoMatch[2];
 
       const { rows: part } = await db.execute({ sql: "SELECT role FROM conversation_participants WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL", args: [cid, uid] });
-      if (!part.length) return json({ error: "Accès refusé" }, 403);
+      if (!part.length) return json({ error: "Ressource non trouvée" }, 403);
       const myRole = part[0].role;
       const isAdmin = myRole === "admin";
 
       if (rest === "" && request.method === "GET") {
         const { rows } = await db.execute({ sql: "SELECT id, name, avatar_url, is_group, created_by, created_at, updated_at FROM conversations WHERE id = ?", args: [cid] });
-        if (!rows.length) return json({ error: "Non trouvé" }, 404);
+        if (!rows.length) return json({ error: "Ressource non trouvée" }, 404);
         return json({ conversation: rows[0] });
       }
 
       if (rest === "" && request.method === "PATCH") {
-        if (!isAdmin) return json({ error: "Admin requis" }, 403);
+        if (!isAdmin) return json({ error: "Ressource non trouvée" }, 403);
         const { name, avatar_url } = await request.json();
         const updates = []; const args = [];
         if (name !== undefined) { updates.push("name = ?"); args.push(name); }
@@ -314,12 +351,14 @@ async function handleApi(request, env, ctx) {
         if (!updates.length) return json({ error: "Rien à modifier" }, 400);
         updates.push("updated_at = ?"); args.push(now()); args.push(cid);
         await db.execute({ sql: "UPDATE conversations SET " + updates.join(", ") + " WHERE id = ?", args });
+        secLog("convo_update", { convoId: cid }, request);
         return json({ success: true });
       }
 
       if (rest === "" && request.method === "DELETE") {
-        if (!isAdmin) return json({ error: "Admin requis" }, 403);
+        if (!isAdmin) return json({ error: "Ressource non trouvée" }, 403);
         await db.execute({ sql: "DELETE FROM conversations WHERE id = ?", args: [cid] });
+        secLog("convo_delete", { convoId: cid }, request);
         return json({ success: true });
       }
 
@@ -330,7 +369,7 @@ async function handleApi(request, env, ctx) {
 
       if (rest === "/my-key" && request.method === "GET") {
         const { rows } = await db.execute({ sql: "SELECT conversation_key_encrypted FROM conversation_participants WHERE conversation_id = ? AND user_id = ?", args: [cid, uid] });
-        if (!rows.length || !rows[0].conversation_key_encrypted) return json({ error: "Clé non disponible" }, 404 );
+        if (!rows.length || !rows[0].conversation_key_encrypted) return json({ error: "Ressource non trouvée" }, 404);
         return json(JSON.parse(rows[0].conversation_key_encrypted));
       }
 
@@ -340,42 +379,49 @@ async function handleApi(request, env, ctx) {
       }
 
       if (rest === "/participants" && request.method === "POST") {
-        if (!isAdmin) return json({ error: "Admin requis" }, 403);
+        if (!isAdmin) return json({ error: "Ressource non trouvée" }, 403);
         const { user_id } = await request.json();
-        if (!user_id) return json({ error: "user_id requis" }, 400);
+        if (!user_id) return json({ error: "Données invalides" }, 400);
         await db.execute({ sql: "INSERT OR IGNORE INTO conversation_participants (conversation_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)", args: [cid, user_id, now()] });
         return json({ success: true }, 201);
       }
 
       if (rest.match(/^\/participants\/(\d+)$/) && request.method === "DELETE") {
-        if (!isAdmin) return json({ error: "Admin requis" }, 403);
+        if (!isAdmin) return json({ error: "Ressource non trouvée" }, 403);
         const targetId = parseInt(rest.match(/(\d+)$/)[1], 10);
-        if (targetId === uid) return json({ error: "Utilise /leave pour partir" }, 400);
+        if (targetId === uid) return json({ error: "Utilisez la sortie de groupe pour partir" }, 400);
         await db.execute({ sql: "UPDATE conversation_participants SET left_at = ? WHERE conversation_id = ? AND user_id = ?", args: [now(), cid, targetId] });
         return json({ success: true });
       }
 
       if (rest === "/admins" && request.method === "POST") {
-        if (!isAdmin) return json({ error: "Admin requis" }, 403);
+        if (!isAdmin) return json({ error: "Ressource non trouvée" }, 403);
         const { user_id } = await request.json();
         await db.execute({ sql: "INSERT OR IGNORE INTO conversation_admins (conversation_id, user_id, promoted_by, promoted_at) VALUES (?, ?, ?, ?)", args: [cid, user_id, uid, now()] });
         await db.execute({ sql: "UPDATE conversation_participants SET role = 'admin' WHERE conversation_id = ? AND user_id = ?", args: [cid, user_id] });
+        secLog("admin_promote", { convoId: cid, targetId: user_id }, request);
         return json({ success: true });
       }
 
       if (rest.match(/^\/admins\/(\d+)$/) && request.method === "DELETE") {
-        if (!isAdmin) return json({ error: "Admin requis" }, 403);
+        if (!isAdmin) return json({ error: "Ressource non trouvée" }, 403);
         const targetId = parseInt(rest.match(/(\d+)$/)[1], 10);
         await db.execute({ sql: "DELETE FROM conversation_admins WHERE conversation_id = ? AND user_id = ?", args: [cid, targetId] });
         await db.execute({ sql: "UPDATE conversation_participants SET role = 'member' WHERE conversation_id = ? AND user_id = ?", args: [cid, targetId] });
+        secLog("admin_demote", { convoId: cid, targetId }, request);
         return json({ success: true });
+      }
+
+      // SSE upgrade
+      if (rest === "/stream") {
+        return handleSSE(request, env, path);
       }
     }
 
-    // ============ PUSH SUBSCRIPTIONS ============
+    // ---------- PUSH SUBSCRIPTIONS ----------
     if (path === "/api/push/subscribe" && request.method === "POST") {
       const { endpoint, keys } = await request.json();
-      if (!endpoint || !keys?.p256dh || !keys?.auth) return json({ error: "endpoint, keys.p256dh, keys.auth requis" }, 400);
+      if (!endpoint || !keys?.p256dh || !keys?.auth) return json({ error: "Données invalides" }, 400);
       await db.execute({ sql: "INSERT OR REPLACE INTO push_subscriptions (user_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?)", args: [uid, endpoint, keys.p256dh, keys.auth] });
       return json({ success: true });
     }
@@ -385,12 +431,12 @@ async function handleApi(request, env, ctx) {
       return json({ success: true });
     }
 
-    // ============ MESSAGES ============
+    // ---------- MESSAGES ----------
     if (path.match(/^\/api\/conversations\/(\d+)\/messages$/) && request.method === "GET") {
       const cid = parseInt(path.match(/(\d+)/)[1], 10);
       const limit = parseInt(url.searchParams.get("limit") || "50", 10);
       const before = url.searchParams.get("before");
-      let sql = `SELECT m.id, m.sender_id, u.pseudo, m.content_encrypted, m.type, m.created_at FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ?`;
+      let sql = `SELECT m.id, m.sender_id, u.pseudo, m.content_encrypted, m.nonce, m.type, m.created_at FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ?`;
       const args = [cid];
       if (before) { sql += ` AND m.id < ?`; args.push(parseInt(before, 10)); }
       sql += ` ORDER BY m.created_at DESC LIMIT ?`; args.push(limit);
@@ -400,21 +446,20 @@ async function handleApi(request, env, ctx) {
 
     if (path.match(/^\/api\/conversations\/(\d+)\/messages$/) && request.method === "POST") {
       const cid = parseInt(path.match(/(\d+)/)[1], 10);
-      // Check participation
       const { rows: part } = await db.execute({ sql: "SELECT 1 FROM conversation_participants WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL", args: [cid, uid] });
-      if (!part.length) return json({ error: "Accès refusé" }, 403);
+      if (!part.length) return json({ error: "Ressource non trouvée" }, 403);
 
       const { content_encrypted, nonce, type = "text" } = await request.json();
-      if (!content_encrypted) return json({ error: "content_encrypted requis" }, 400);
+      if (!content_encrypted || !nonce) return json({ error: "Données invalides" }, 400);
 
       const { lastInsertRowid: mid } = await db.execute({
-        sql: "INSERT INTO messages (conversation_id, sender_id, content_encrypted, type, created_at) VALUES (?, ?, ?, ?, ?)",
-        args: [cid, uid, content_encrypted, type, now()],
+        sql: "INSERT INTO messages (conversation_id, sender_id, content_encrypted, nonce, type, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        args: [cid, uid, content_encrypted, nonce, type, now()],
       });
 
       await db.execute({ sql: "UPDATE conversations SET updated_at = ? WHERE id = ?", args: [now(), cid] });
 
-      // Broadcast SSE to all connected clients in this conversation
+      // Broadcast SSE
       const broadcastMsg = {
         type: "message",
         id: mid,
@@ -434,19 +479,27 @@ async function handleApi(request, env, ctx) {
       return json({ success: true, messageId: mid }, 201);
     }
 
-    return json({ error: "Route non trouvée" }, 404);
+    return json({ error: "Ressource non trouvée" }, 404);
   } catch (e) {
-    return json({ error: e.message || "Erreur serveur" }, 500 );
+    return json({ error: "Erreur serveur" }, 500);
   }
 }
+
+// ============================================================
+// HELPERS
+// ============================================================
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 }
 
-// ============================================================
-// DB HELPERS
-// ============================================================
+function b64(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))); }
+function ub64(str) { return new Uint8Array(atob(str).split('').map(c => c.charCodeAt(0))); }
+
+async function sha256hex(input) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return b64(new Uint8Array(buf));
+}
 
 function getDb(env) {
   if (!globalThis._db) {
@@ -457,7 +510,8 @@ function getDb(env) {
 
 async function authUser(env, token) {
   const db = getDb(env);
-  const { rows } = await db.execute({ sql: "SELECT id, pseudo, email FROM users WHERE id = ?", args: [parseInt(token, 10)] });
+  const tokenHash = await sha256hex(token);
+  const { rows } = await db.execute({ sql: "SELECT u.id, u.pseudo, u.email, u.identity_pubkey FROM users u JOIN auth_tokens t ON t.user_id = u.id WHERE t.token_hash = ? AND t.expires_at > ?", args: [tokenHash, new Date().toISOString()] });
   return rows[0] || null;
 }
 
@@ -475,8 +529,19 @@ async function getParticipants(env, convoId) {
 
 async function getRecentMessages(env, convoId, limit) {
   const db = getDb(env);
-  const { rows } = await db.execute({ sql: `SELECT m.id, m.sender_id, u.pseudo, m.content_encrypted, m.type, m.created_at FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? ORDER BY m.created_at DESC LIMIT ?`, args: [convoId, limit] });
+  const { rows } = await db.execute({ sql: `SELECT m.id, m.sender_id, u.pseudo, m.content_encrypted, m.nonce, m.type, m.created_at FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = ? ORDER BY m.created_at DESC LIMIT ?`, args: [convoId, limit] });
   return rows.reverse();
+}
+
+function secLog(event, details, request) {
+  console.log(JSON.stringify({
+    ts: Date.now(),
+    event,
+    ...details,
+    ip: request?.headers?.get("cf-connecting-ip"),
+    ua: request?.headers?.get("user-agent"),
+    rid: crypto.randomUUID(),
+  }));
 }
 
 // ============================================================
@@ -485,7 +550,6 @@ async function getRecentMessages(env, convoId, limit) {
 
 async function sendPushNotifications(env, convoId, senderId, message) {
   const db = getDb(env);
-  // Get online users from SSE connections
   const onlineIds = new Set();
   const set = sseConnections.get(convoId);
   if (set) {
@@ -498,7 +562,7 @@ async function sendPushNotifications(env, convoId, senderId, message) {
   const offline = participants.filter(p => !onlineIds.has(p.user_id));
   if (!offline.length) return;
 
-  const { rows: subs } = await db.execute({ sql: `SELECT user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id IN (${offline.map(()=>"?").join(",")})`, args: offline.map(p => p.user_id) });
+  const { rows: subs } = await db.execute({ sql: `SELECT user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id IN (${offline.map(() => "?").join(",")})`, args: offline.map(p => p.user_id) });
 
   const vapidPublic = env.VAPID_PUBLIC_KEY;
   const vapidPrivate = env.VAPID_PRIVATE_KEY;
@@ -529,3 +593,4 @@ async function readAsset(env, relativePath) {
   if (relativePath === "src/sw.js") return `console.log("SW not bundled");`;
   return "";
 }
+

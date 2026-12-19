@@ -2,7 +2,7 @@
   "name": "messager-prive",
   "version": "1.0.0",
   "private": true,
-  "description": "Messagerie privée chiffrée E2E - Cloudflare Workers + Turso + Durable Objects",
+  "description": "Messagerie privée chiffrée E2E - Cloudflare Workers + Turso + SSE",
   "main": "src/index.js",
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",
+    "bcryptjs": "^2.4.3",
     "web-push": "^3.6.7"
   },
   "devDependencies": {
