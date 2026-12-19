@@ -387,7 +387,7 @@ async function registerPush() {
   } catch (e) { console.warn("Push registration failed", e); }
 }
 // REMPLACE PAR TA CLÉ VAPID PUBLIQUE (base64 URL-safe)
-const VA_PUBLIC_KEY = "TES_VAPID_PUBLIC_KEY_ICI";
+const VA_PUBLIC_KEY = "BLasiFdHgwr7GKJ-NmGuj8VBxGofU0-er8roMQd3vRMPxNIrZnG9aSHTFCWl3NhyighD7snNCO-u7bTmEMfZdEo";
 function urlB64ToUint8Array(base64String) { const padding = "=".repeat((4 - base64String.length % 4) % 4); const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/"); const raw = atob(base64); return new Uint8Array([...raw].map(c => c.charCodeAt(0))); }
 
 /* ---------- Service Worker Registration ---------- */
