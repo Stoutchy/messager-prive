@@ -24,7 +24,7 @@ let toastTimer;
 function showToast(msg, type="ok"){ const t=$("toast"); t.textContent=msg; t.className="toast show "+(type==="err"?"err":type==="gold"?"gold":"ok"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.className="toast",3000); }
 
 /* ---------- API Helper ---------- */
-async function api(path, opts={}){ const h={"Content-Type":"application/json"}; if(token) h["Authorization"]="Bearer "+token; const r=await fetch(API+path,{...opts,headers:h}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"Erreur "+r.status); return j; }
+async function api(path, opts={}){ const h={"Content-Type":"application/json"}; if(token) h["Authorization"]="Bearer "+token; const r=await fetch(API+path,{...opts,headers:h}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error("Erreur serveur"); return j; }
 
 /* ---------- Crypto E2E (Web Crypto API) ---------- */
 async function generateIdentityKey() {
@@ -115,9 +115,7 @@ function closeSSE() {
 }
 
 /* ---------- SSE Event Handlers ---------- */
-function onParticipants(list) {
-  // Pour info présence
-}
+function onParticipants(list) { /* pour info présence */ }
 
 function onHistory(messages) {
   const container = $("messages");
@@ -139,21 +137,11 @@ async function decryptAndUpdate(msg) {
   }
 }
 
-function onPresence(data) {
-  // data: { type: "presence", userId, pseudo, online }
-  // Mise à jour indicateur présence dans liste conversations
-}
-
-function onTyping(data) {
-  // data: { type: "typing", userId, pseudo, typing }
-}
-
-function onRead(data) {
-  // data: { type: "read", userId, messageId }
-}
+function onPresence(data) { /* Mise à jour indicateur présence */ }
+function onTyping(data) { /* data: { type: "typing", userId, pseudo, typing } */ }
+function onRead(data) { /* data: { type: "read", userId, messageId } */ }
 
 async function onMessage(msg) {
-  // msg: { type: "message", id, tempId, conversationId, senderId, senderPseudo, content_encrypted, nonce, msgType, createdAt }
   let content = msg.content_encrypted;
   if (msg.msgType !== "system") {
     const convoKey = await getConversationKey(msg.conversationId);
@@ -162,7 +150,6 @@ async function onMessage(msg) {
       if (dec) content = dec;
     }
   }
-  // Évite doublons
   const existing = document.querySelector(".msg[data-id='" + msg.id + "']") || (msg.tempId ? document.querySelector(".msg[data-temp-id='" + msg.tempId + "']") : null);
   if (existing) return;
   appendMessage({ ...msg, content, decrypted: msg.msgType !== "system" });
@@ -298,14 +285,13 @@ async function sendMessage(e) {
 
   const convoKey = await getConversationKey(currentConvoId);
   if (!convoKey) { showToast("Clé de conversation manquante", "err"); $("sendBtn").disabled = false; return; }
-  const tempId = "temp-" + Date.now();
+  const tempId = "temp-" + crypto.randomUUID();
   const enc = await encryptMessage(convoKey, content, "msg:" + tempId);
   try {
     await api("/conversations/" + currentConvoId + "/messages", { method: "POST", body: JSON.stringify({ content_encrypted: enc.ciphertext, nonce: enc.nonce, type: "text" }) });
-    // Optimistic UI
-    appendMessage({ id: tempId, tempId, senderId: user.id, senderPseudo: user.pseudo, content, msgType: "text", createdAt: new Date().toISOString() });
+    appendMessage({ id: tempId, tempId, senderId: user.id, senderPseudo: user.pseudo, content, msgType: "text", createdAt: new Date().toISOstring() });
   } catch (err) {
-    showToast(err.message, "err");
+    showToast(e.message, "err");
   }
   $("sendBtn").disabled = false;
 }
@@ -386,7 +372,7 @@ async function registerPush() {
     await api("/push/subscribe", { method: "POST", body: JSON.stringify({ endpoint: sub.endpoint, keys: sub.toJSON().keys }) });
   } catch (e) { console.warn("Push registration failed", e); }
 }
-const VA_PUBLIC_KEY = "TES_VAPID_PUBLIC_KEY_ICI"; // REMPLACE PAR TA CLÉ
+const VA_PUBLIC_KEY = "TES_VAPID_PUBLIC_KEY_ICI"; // REMPLACE PAR TA CLÉ VAPID PUBLIQUE
 function urlB64ToUint8Array(base64String) { const padding = "=".repeat((4 - base64String.length % 4) % 4); const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/"); const raw = atob(base64); return new Uint8Array([...raw].map(c => c.charCodeAt(0))); }
 
 /* ---------- SW Registration ---------- */
@@ -398,5 +384,5 @@ if ("serviceWorker" in navigator) {
 bindAuth();
 if (token && user) { initApp(); } else { $("authScreen").style.display = "flex"; }
 
-// Export pour debug console
+/* Export pour debug console */
 window.MessagerPrive = { api, showToast, loadIdentityKey, getConversationKey, encryptMessage, decryptMessage };
