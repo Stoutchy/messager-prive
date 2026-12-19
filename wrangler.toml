@@ -14,8 +14,18 @@ APP_NAME = "MessagerPrive"
 TURSO_DATABASE_URL = "libsql://messager-prive-stitchbd.aws-eu-west-1.turso.io"
 
 [observability.logs]
-enabled = false
+enabled = true
+head_sampling_rate = 1
 invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+persist = true
+
+[observability.issue_detection]
+enabled = true
 
 # Pas de Durable Objects, pas de KV pour le temps réel
 # Tout est en mémoire (SSE) + Turso (persistance)
