@@ -4,3 +4,4 @@ compatibility_date = "2026-12-19"
 
 [vars]
 APP_NAME = "MessagerPrive"
+TURSO_DATABASE_URL = "libsql://messager-prive-stitchbd.aws-eu-west-1.turso.io"
