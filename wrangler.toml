@@ -9,9 +9,14 @@ directory = "./src"
 binding = "ASSETS"
 not_found_handling = "404-page"
 
+# ...
 [vars]
 APP_NAME = "MessagerPrive"
+TURSO_AUTH_TOKEN = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTc2OTc2NjQsImlkIjoiMDFhMjhlNzAtYzEwMS03OTAzLWI1NzgtOGIyNjJiYTU2NmRmIiwia2lkIjoiY04zN0lfcmt2QlJCU1RNdnFxT3A1ZW5OZUxOTUdkbnlnOTBady1MdGVtMCIsInJpZCI6IjczZDk5ODAwLTkxN2QtNDRmNS04ZGUwLWI5YjczNjQ1MDc4ZiJ9.XgKcIIb1z_uDdGT1PoZd5jJnmDV47W3d2yK3pLRmNB_R2KDiNOuHTyDKk0_pouYB6b5Rxsfgi0mk4ljrTeVeBQ"
 TURSO_DATABASE_URL = "libsql://messager-prive-stitchbd.aws-eu-west-1.turso.io"
+VAPID_PRIVATE_KEY = "J9GWwfOsXDjJv3Ee3lZD0asKWijRgG1tO60bd2UyBA0"
+VAPID_PUBLIC_KEY = "BPwlSjQwgUpmn-JFfuC-TWAUIOISqEMnJjOh-Kq50qtq8ak8Tdnw-EfAZW7ZwXiPFv-OZrC6DU35ANnyzugrAUY"
+# ...
 
 [observability.logs]
 enabled = true
