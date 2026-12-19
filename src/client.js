@@ -372,7 +372,7 @@ async function registerPush() {
     await api("/push/subscribe", { method: "POST", body: JSON.stringify({ endpoint: sub.endpoint, keys: sub.toJSON().keys }) });
   } catch (e) { console.warn("Push registration failed", e); }
 }
-const VA_PUBLIC_KEY = "TES_VAPID_PUBLIC_KEY_ICI"; // REMPLACE PAR TA CLÉ VAPID PUBLIQUE
+const VA_PUBLIC_KEY = "BPwlSjQwgUpmn-JFfuC-TWAUIOISqEMnJjOh-Kq50qtq8ak8Tdnw-EfAZW7ZwXiPFv-OZrC6DU35ANnyzugrAUY"; // REMPLACE PAR TA CLÉ VAPID PUBLIQUE
 function urlB64ToUint8Array(base64String) { const padding = "=".repeat((4 - base64String.length % 4) % 4); const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/"); const raw = atob(base64); return new Uint8Array([...raw].map(c => c.charCodeAt(0))); }
 
 /* ---------- SW Registration ---------- */
