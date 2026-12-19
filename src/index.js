@@ -130,7 +130,7 @@ async function handleSSE(request, env, path) {
   // Create ReadableStream for SSE
   let controllerRef = null;
   const stream = new ReadableStream({
-    start(controller) {
+    async start(controller) {
       controllerRef = controller;
       addSSEConnection(convoId, controller);
       // Send initial event
