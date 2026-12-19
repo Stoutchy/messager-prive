@@ -176,6 +176,21 @@ async function handleApi(request, env, ctx) {
   const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
   if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
+  // ---------- Debug endpoint ----------
+  if (path === "/api/debug" && request.method === "GET") {
+    return json({
+      env: {
+        APP_NAME: !!env.APP_NAME,
+        TURSO_DATABASE_URL: !!env.TURSO_DATABASE_URL,
+        TURSO_AUTH_TOKEN: !!env.TURSO_AUTH_TOKEN,
+        VAPID_PUBLIC_KEY: !!env.VAPID_PUBLIC_KEY,
+        VAPID_PRIVATE_KEY: !!env.VAPID_PRIVATE_KEY,
+      },
+      assets: !!env.ASSETS,
+      chatDO: !!env.CHAT_DO,
+    });
+  }
+
   try {
     if (!env.TURSO_DATABASE_URL || !env.TURSO_AUTH_TOKEN) {
       return json({ error: "Config manquante: TURSO_DATABASE_URL=" + !!env.TURSO_DATABASE_URL + " TURSO_AUTH_TOKEN=" + !!env.TURSO_AUTH_TOKEN }, 500);
