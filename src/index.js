@@ -468,7 +468,7 @@ async function handleApi(request, env, ctx) {
 
     return json({ error: "Ressource non trouvée" }, 404);
   } catch (e) {
-    return json({ error: "Erreur serveur" }, 500);
+    return json({ error: e.message || "Erreur serveur" }, 500);
   }
 }
 
