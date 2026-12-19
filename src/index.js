@@ -177,6 +177,9 @@ async function handleApi(request, env, ctx) {
   if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
   try {
+    if (!env.TURSO_DATABASE_URL || !env.TURSO_AUTH_TOKEN) {
+      return json({ error: "Config manquante: TURSO_DATABASE_URL=" + !!env.TURSO_DATABASE_URL + " TURSO_AUTH_TOKEN=" + !!env.TURSO_AUTH_TOKEN }, 500);
+    }
     const db = getDb(env);
     const getToken = () => (request.headers.get("Authorization") || "").replace("Bearer ", "");
     const now = () => new Date().toISOString();
@@ -468,7 +471,7 @@ async function handleApi(request, env, ctx) {
 
     return json({ error: "Ressource non trouvée" }, 404);
   } catch (e) {
-    return json({ error: e.message || "Erreur serveur" }, 500);
+    return json({ error: String(e) || "Erreur serveur" }, 500);
   }
 }
 
