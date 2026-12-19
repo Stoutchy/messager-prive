@@ -1,0 +1,23 @@
+{
+  "name": "messager-prive",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Messagerie privée chiffrée E2E - Cloudflare Workers + Turso + Durable Objects",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:setup": "turso db shell messager-prive < schema.sql"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.14.0",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

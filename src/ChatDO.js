@@ -5,6 +5,7 @@
  */
 
 import { createClient } from "@libsql/client";
+import webpush from "web-push";
 
 export class ChatDO {
   constructor(state, env) {
@@ -327,6 +328,13 @@ export class ChatDO {
     const vapidPrivate = this.env.VAPID_PRIVATE_KEY;
     if (!vapidPublic || !vapidPrivate) return;
 
+    // Configure web-push
+    webpush.setVapidDetails(
+      "mailto:admin@bulle-privee.fr",
+      vapidPublic,
+      vapidPrivate
+    );
+
     const payload = JSON.stringify({
       title: `Message de ${message.senderPseudo}`,
       body: "Nouveau message chiffré", // Ne pas déchiffrer côté serveur
@@ -336,24 +344,19 @@ export class ChatDO {
 
     for (const sub of subs) {
       try {
-        await this._webPush(sub.endpoint, sub.p256dh, sub.auth, payload, vapidPublic, vapidPrivate);
+        const pushSubscription = {
+          endpoint: sub.endpoint,
+          keys: { p256dh: sub.p256dh, auth: sub.auth },
+        };
+        await webpush.sendNotification(pushSubscription, payload);
       } catch (e) {
         // If 410/404, delete subscription
-        if (e.status === 410 || e.status === 404) {
+        if (e.statusCode === 410 || e.statusCode === 404) {
           await db.execute({ sql: "DELETE FROM push_subscriptions WHERE endpoint = ?", args: [sub.endpoint] });
+        } else {
+          console.error("Push error:", e);
         }
       }
     }
-  }
-
-  async _webPush(endpoint, p256dh, auth, payload, vapidPublic, vapidPrivate) {
-    // Simplified Web Push (RFC 8030) - en production utiliser web-push lib
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      "raw", encoder.encode(vapidPrivate), { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]
-    );
-    // ... implementation complète nécessaire (VAPID JWT, encryption)
-    // Pour l'instant, placeholder - à compléter avec web-push library
-    console.log("Push would be sent to", endpoint);
   }
 }
