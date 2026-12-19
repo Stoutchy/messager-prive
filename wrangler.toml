@@ -13,10 +13,5 @@ not_found_handling = "404-page"
 APP_NAME = "MessagerPrive"
 TURSO_DATABASE_URL = "libsql://messager-prive-stitchbd.aws-eu-west-1.turso.io"
 
-# Durable Object namespace (créé via: wrangler durable-object namespace create CHAT_DO)
-[[durable_objects.bindings]]
-name = "CHAT_DO"
-class_name = "ChatDO"
-
-# Migration DO (fichier .wrangler/migrations/v1_new_sqlite_classes.toml)
-# new_sqlite_classes requis pour plan gratuit Cloudflare
+# Pas de Durable Objects, pas de KV pour le temps réel
+# Tout est en mémoire (SSE) + Turso (persistance)

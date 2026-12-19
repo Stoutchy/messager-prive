@@ -1,14 +1,13 @@
 /**
  * MessagerPrive — Client JS (ES Module)
- * E2E Crypto, WebSocket (Durable Object), UI, PWA
+ * E2E Crypto, SSE (Server-Sent Events), UI, PWA — 100% GRATUIT
  */
 
 const API = "/api";
 let token = localStorage.getItem("mp_token") || "";
 let user = JSON.parse(localStorage.getItem("mp_user") || "null");
 let currentConvoId = null;
-let ws = null;
-let wsReconnectTimer = null;
+let eventSource = null;
 let sidebarOpen = false;
 let cryptoKeys = { identity: null };
 const convoKeyCache = new Map(); // convoId -> CryptoKey
@@ -28,7 +27,6 @@ function showToast(msg, type="ok"){ const t=$("toast"); t.textContent=msg; t.cla
 async function api(path, opts={}){ const h={"Content-Type":"application/json"}; if(token) h["Authorization"]="Bearer "+token; const r=await fetch(API+path,{...opts,headers:h}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"Erreur "+r.status); return j; }
 
 /* ---------- Crypto E2E (Web Crypto API) ---------- */
-// Génère paire de clés X25519 (key agreement)
 async function generateIdentityKey() {
   const { publicKey, privateKey } = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "X25519" }, true, ["deriveKey", "deriveBits"]);
   const pub = b64(await crypto.subtle.exportKey("raw", publicKey));
@@ -36,20 +34,17 @@ async function generateIdentityKey() {
   return { publicKey: pub, privateKey: priv, pubKeyObj: publicKey, privKeyObj: privateKey };
 }
 
-// Dérive clé de conversation (HKDF-SHA256) depuis shared secret
 async function deriveConversationKey(sharedSecret, salt, info) {
   const baseKey = await crypto.subtle.importKey("raw", sharedSecret, "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt, info: new TextEncoder().encode(info) }, baseKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
 }
 
-// Chiffre message (AES-GCM)
 async function encryptMessage(key, plaintext, associatedData) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const enc = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(associatedData || "") }, key, new TextEncoder().encode(plaintext));
   return { ciphertext: b64(new Uint8Array(enc)), nonce: b64(iv) };
 }
 
-// Déchiffre message
 async function decryptMessage(key, ciphertext, nonce, associatedData) {
   try {
     const dec = await crypto.subtle.decrypt({ name: "AES-GCM", iv: ub64(nonce), additionalData: new TextEncoder().encode(associatedData || "") }, key, ub64(ciphertext));
@@ -57,7 +52,6 @@ async function decryptMessage(key, ciphertext, nonce, associatedData) {
   } catch { return null; }
 }
 
-// Charge/clé identity depuis localStorage ou génère
 async function loadIdentityKey() {
   if (cryptoKeys.identity) return cryptoKeys.identity;
   const stored = localStorage.getItem("mp_identity_key");
@@ -75,13 +69,11 @@ async function loadIdentityKey() {
   return keys;
 }
 
-// Récupère clé publique d'un user
 async function getUserPublicKey(userId) {
   const res = await api("/keys/identity/" + userId);
   return res.public_key;
 }
 
-// Dérive clé partagée avec un autre user (ECDH)
 async function deriveSharedKey(myPrivKeyObj, theirPubKeyB64) {
   const theirPubKey = await crypto.subtle.importKey("raw", ub64(theirPubKeyB64), { name: "ECDH", namedCurve: "X25519" }, false, []);
   return crypto.subtle.deriveBits({ name: "ECDH", public: theirPubKey }, myPrivKeyObj, 256);
@@ -100,56 +92,39 @@ async function getConversationKey(convoId) {
   return key;
 }
 
-/* ---------- WebSocket (Durable Object) ---------- */
-function connectWS(convoId) {
-  if (ws && ws.readyState === 1) { ws.close(); }
-  if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
-  const url = new URL("/api/conversations/" + convoId + "/ws?token=" + token, location.origin);
-  url.protocol = url.protocol.replace("http", "ws");
-  ws = new WebSocket(url);
-  ws.binaryType = "arraybuffer";
+/* ---------- SSE (Server-Sent Events) ---------- */
+function connectSSE(convoId) {
+  if (eventSource) { eventSource.close(); eventSource = null; }
+  const url = new URL(API + "/conversations/" + convoId + "/stream?token=" + token, location.origin);
+  eventSource = new EventSource(url);
 
-  ws.onopen = () => { console.log("WS connected"); };
-  ws.onmessage = (event) => handleWSMessage(JSON.parse(event.data));
-  ws.onclose = () => {
-    console.log("WS closed, reconnect in 3s");
-    wsReconnectTimer = setTimeout(() => connectWS(convoId), 3000);
-  };
-  ws.onerror = (e) => { console.error("WS error", e); };
+  eventSource.onopen = () => { console.log("SSE connected"); };
+  eventSource.onerror = (err) => { console.warn("SSE error, reconnect in 3s", err); setTimeout(() => connectSSE(convoId), 3000); };
+
+  eventSource.addEventListener("connected", (e) => { console.log("SSE connected event", e.data); });
+  eventSource.addEventListener("participants", (e) => { onParticipants(JSON.parse(e.data).list); });
+  eventSource.addEventListener("history", (e) => { onHistory(JSON.parse(e.data).messages); });
+  eventSource.addEventListener("presence", (e) => { onPresence(JSON.parse(e.data)); });
+  eventSource.addEventListener("typing", (e) => { onTyping(JSON.parse(e.data)); });
+  eventSource.addEventListener("read", (e) => { onRead(JSON.parse(e.data)); });
+  eventSource.addEventListener("message", (e) => { onMessage(JSON.parse(e.data)); });
 }
 
-function sendWS(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
-
-function handleWSMessage(msg) {
-  switch (msg.type) {
-    case "message": onWSMessage(msg); break;
-    case "history": onWSHistory(msg.messages); break;
-    case "participants": onWSParticipants(msg.list); break;
-    case "presence": onWSPresence(msg); break;
-    case "typing": onWSTyping(msg); break;
-    case "read": onWSRead(msg); break;
-    case "pong": break;
-  }
+function closeSSE() {
+  if (eventSource) { eventSource.close(); eventSource = null; }
 }
 
-async function onWSMessage(msg) {
-  let content = msg.content_encrypted;
-  if (msg.msgType !== "system") {
-    const convoKey = await getConversationKey(msg.conversationId);
-    if (convoKey) {
-      const dec = await decryptMessage(convoKey, msg.content_encrypted, msg.nonce || "", "msg:" + msg.id);
-      if (dec) content = dec;
-    }
-  }
-  appendMessage({ ...msg, content, decrypted: msg.msgType !== "system" });
+/* ---------- SSE Event Handlers ---------- */
+function onParticipants(list) {
+  // Pour info présence
 }
 
-function onWSHistory(messages) {
+function onHistory(messages) {
   const container = $("messages");
   container.innerHTML = "";
-  for (const m of messages) {
-    appendMessage({ ...m, content: m.content_encrypted, decrypted: false, pendingDecrypt: true });
-    decryptAndUpdate(m);
+  for (const msg of messages) {
+    appendMessage({ ...msg, content: msg.content_encrypted, decrypted: false, pendingDecrypt: true });
+    decryptAndUpdate(msg);
   }
 }
 
@@ -164,10 +139,34 @@ async function decryptAndUpdate(msg) {
   }
 }
 
-function onWSParticipants(list) { /* pour info */ }
-function onWSPresence(msg) { updateConvoPresence(msg.userId, msg.online); }
-function onWSTyping(msg) { showTyping(msg.userId, msg.pseudo, msg.typing); }
-function onWSRead(msg) { updateReadReceipt(msg.userId, msg.messageId); }
+function onPresence(data) {
+  // data: { type: "presence", userId, pseudo, online }
+  // Mise à jour indicateur présence dans liste conversations
+}
+
+function onTyping(data) {
+  // data: { type: "typing", userId, pseudo, typing }
+}
+
+function onRead(data) {
+  // data: { type: "read", userId, messageId }
+}
+
+async function onMessage(msg) {
+  // msg: { type: "message", id, tempId, conversationId, senderId, senderPseudo, content_encrypted, nonce, msgType, createdAt }
+  let content = msg.content_encrypted;
+  if (msg.msgType !== "system") {
+    const convoKey = await getConversationKey(msg.conversationId);
+    if (convoKey) {
+      const dec = await decryptMessage(convoKey, msg.content_encrypted, msg.nonce || "", "msg:" + msg.id);
+      if (dec) content = dec;
+    }
+  }
+  // Évite doublons
+  const existing = document.querySelector(".msg[data-id='" + msg.id + "']") || (msg.tempId ? document.querySelector(".msg[data-temp-id='" + msg.tempId + "']") : null);
+  if (existing) return;
+  appendMessage({ ...msg, content, decrypted: msg.msgType !== "system" });
+}
 
 /* ---------- UI Helpers ---------- */
 function appendMessage(msg) {
@@ -177,14 +176,11 @@ function appendMessage(msg) {
   const el = document.createElement("div");
   el.className = "msg " + (isOwn ? "own" : "");
   el.dataset.id = msg.id;
+  if (msg.tempId) el.dataset.tempId = msg.tempId;
   el.innerHTML = '<div class="msg-header"><span>' + esc(msg.senderPseudo || "?") + '</span><span>' + fmtTime(msg.createdAt) + '</span></div><div class="msg-content">' + esc(msg.content) + '</div>';
   container.appendChild(el);
   container.scrollTop = container.scrollHeight;
 }
-
-function updateConvoPresence(userId, online) { /* indicateur présence */ }
-function showTyping(userId, pseudo, typing) { /* "X écrit..." */ }
-function updateReadReceipt(userId, messageId) { /* double check */ }
 
 /* ---------- Auth UI ---------- */
 function bindAuth() {
@@ -239,8 +235,7 @@ function bindMainEvents() {
 /* ---------- Conversations ---------- */
 let allConvos = [];
 async function renderConversations() {
-  if (ws) { ws.close(); ws = null; }
-  if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+  closeSSE();
   currentConvoId = null;
   convoKeyCache.clear();
   $("chatWelcome").style.display = "flex";
@@ -288,9 +283,9 @@ async function openChat(convoId) {
   $("btnBackConvo").style.display = window.innerWidth <= 768 ? "flex" : "none";
   $("btnGroupInfo").style.display = convo?.is_group ? "flex" : "none";
   $("chatTitle").textContent = convo?.name || "Conversation " + convoId;
-  $("chatMeta").textContent = (convo?.is_group ? "👥 Groupe" : "👤 Privé") + " • E2E chiffré";
+  $("chatMeta").textContent = (convo?.is_group ? "👥 Groupe" : "👤 Privé") + " • E2E chiffré • SSE temps réel";
   sidebarOpen = false; $("sidebar").classList.remove("open");
-  connectWS(convoId);
+  connectSSE(convoId);
 }
 
 async function sendMessage(e) {
@@ -305,8 +300,13 @@ async function sendMessage(e) {
   if (!convoKey) { showToast("Clé de conversation manquante", "err"); $("sendBtn").disabled = false; return; }
   const tempId = "temp-" + Date.now();
   const enc = await encryptMessage(convoKey, content, "msg:" + tempId);
-  sendWS({ type: "message", content_encrypted: enc.ciphertext, nonce: enc.nonce, type: "text", tempId });
-  appendMessage({ id: tempId, tempId, senderId: user.id, senderPseudo: user.pseudo, content, msgType: "text", createdAt: new Date().toISOString(), own: true });
+  try {
+    await api("/conversations/" + currentConvoId + "/messages", { method: "POST", body: JSON.stringify({ content_encrypted: enc.ciphertext, nonce: enc.nonce, type: "text" }) });
+    // Optimistic UI
+    appendMessage({ id: tempId, tempId, senderId: user.id, senderPseudo: user.pseudo, content, msgType: "text", createdAt: new Date().toISOString() });
+  } catch (err) {
+    showToast(err.message, "err");
+  }
   $("sendBtn").disabled = false;
 }
 
@@ -386,11 +386,10 @@ async function registerPush() {
     await api("/push/subscribe", { method: "POST", body: JSON.stringify({ endpoint: sub.endpoint, keys: sub.toJSON().keys }) });
   } catch (e) { console.warn("Push registration failed", e); }
 }
-// REMPLACE PAR TA CLÉ VAPID PUBLIQUE (base64 URL-safe)
-const VA_PUBLIC_KEY = "BLasiFdHgwr7GKJ-NmGuj8VBxGofU0-er8roMQd3vRMPxNIrZnG9aSHTFCWl3NhyighD7snNCO-u7bTmEMfZdEo";
+const VA_PUBLIC_KEY = "TES_VAPID_PUBLIC_KEY_ICI"; // REMPLACE PAR TA CLÉ
 function urlB64ToUint8Array(base64String) { const padding = "=".repeat((4 - base64String.length % 4) % 4); const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/"); const raw = atob(base64); return new Uint8Array([...raw].map(c => c.charCodeAt(0))); }
 
-/* ---------- Service Worker Registration ---------- */
+/* ---------- SW Registration ---------- */
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
