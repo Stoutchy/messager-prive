@@ -1,0 +1,16 @@
+name = "messager-prive"
+main = "src/index.js"
+compatibility_date = "2026-12-19"
+
+# Liaison vers la base Turso (LibSQL)
+# À créer avec : wrangler d1 create messager-prive
+# puis lier avec : wrangler d1 attach messager-prive messager-prive-db
+
+[[d1_databases]]
+binding = "DB"
+database_name = "messager-prive-db"
+database_id = ""
+
+[vars]
+APP_NAME = "MessagerPrive"
+APP_SITE = "bulle-privee.fr"

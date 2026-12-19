@@ -1,0 +1,22 @@
+{
+  "name": "messager-prive",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Messagerie privée chiffrée - Cloudflare Workers + Turso",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:setup": "wrangler d1 execute messager-prive --file=./schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^3.72.0"
+  },
+  "keywords": [
+    "messagerie",
+    "privee",
+    "cloudflare-workers",
+    "turso",
+    "libsql"
+  ]
+}

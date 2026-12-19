@@ -1,0 +1,14 @@
+# Dépendances
+node_modules/
+package-lock.json
+
+# Wrangler / Cloudflare
+.wrangler/
+*.dev.vars
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
